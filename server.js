@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import session from 'express-session';
+import connectPgSimple from 'connect-pg-simple';
 import pg from 'pg';
 import * as oidc from 'openid-client';
 import { normalizeRecipeDraft, safeJson, fallbackRecommendations } from './lib/recipes.js';
@@ -15,6 +16,8 @@ const isDevelopment = process.env.NODE_ENV !== 'production' && process.env.DEV_A
 const coreUrl = process.env.MA_CORE_URL?.replace(/\/$/, '');
 const coreToken = process.env.MA_CORE_TOKEN;
 const pool = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, max: 8, idleTimeoutMillis: 30000 }) : null;
+const PgSessionStore = connectPgSimple(session);
+const sessionStore = pool ? new PgSessionStore({ pool, tableName: 'a_table_sessions', createTableIfMissing: false, pruneSessionInterval: 15 * 60 }) : undefined;
 const memory = { recipes: [], ingredients: [] };
 let oidcClientPromise;
 
@@ -23,6 +26,7 @@ app.use(express.json({ limit: '256kb' }));
 app.use(session({
   name: 'a-table.sid',
   secret: coreToken || 'local-only-development-secret-change-me',
+  store: sessionStore,
   resave: false,
   saveUninitialized: false,
   cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 12 * 60 * 60 * 1000 }
@@ -48,7 +52,7 @@ async function getOidcClient() {
   return oidcClientPromise;
 }
 function currentUser(req) {
-  if (isDevelopment) return { sub: 'local-user', name: 'Cuisine maison', email: 'local@a-table.test', roles: ['admin','editor','member'], accessToken: null };
+  if (isDevelopment) return { sub: 'local-user', name: 'Cuisine maison', email: 'local@a-table.test', roles: ['admin','editor','member'] };
   return req.session?.user ?? null;
 }
 function requireMember(req, res, next) {
@@ -195,6 +199,11 @@ async function initDatabase() {
     return;
   }
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS a_table_sessions (
+      sid varchar NOT NULL PRIMARY KEY, sess json NOT NULL, expire timestamp(6) NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS a_table_sessions_expire_idx ON a_table_sessions (expire);
+    COMMENT ON TABLE a_table_sessions IS 'Sessions web temporaires ; elles ne contiennent pas de jeton d’accès fournisseur.';
     CREATE TABLE IF NOT EXISTS recipes (
       id text PRIMARY KEY, title text NOT NULL, summary text NOT NULL DEFAULT '', servings integer,
       prep_minutes integer, cook_minutes integer, difficulty text NOT NULL DEFAULT 'facile',
@@ -221,13 +230,13 @@ async function initDatabase() {
     CREATE INDEX IF NOT EXISTS recipe_ingredients_ingredient_idx ON recipe_ingredients(ingredient_id);
   `);
 }
-async function callModel(messages, accessToken) {
+async function callModel(messages, userSub) {
   const response = await fetch(coreEndpoint('/v1/chat/completions'), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${coreToken}`,
       'Content-Type': 'application/json',
-      ...(accessToken ? {'X-MA-User-Token': accessToken} : {})
+      ...(userSub ? {'X-MA-User': userSub} : {})
     },
     body: JSON.stringify({ messages, temperature: 0.25 })
   });
@@ -272,9 +281,7 @@ app.get('/auth/callback', async (req,res) => {
       sub: claims.sub,
       email: claims.email ?? '',
       name: claims.name ?? claims.preferred_username ?? claims.email ?? 'Utilisateur',
-      roles: Array.isArray(claims.roles) ? claims.roles : [],
-      accessToken: tokens.access_token,
-      idToken: tokens.id_token
+      roles: Array.isArray(claims.roles) ? claims.roles : []
     };
     await new Promise((resolve,reject)=>req.session.regenerate(error=>error?reject(error):resolve()));
     req.session.user = user;
@@ -293,7 +300,6 @@ app.get('/auth/logout', async (req,res) => {
     if (endpoint) {
       const url = new URL(endpoint);
       url.searchParams.set('post_logout_redirect_uri', new URL('/',appBase(req)).toString());
-      if (req.session?.user?.idToken) url.searchParams.set('id_token_hint', req.session.user.idToken);
       logoutUrl = url.toString();
     }
   } catch (error) { console.error('OIDC logout setup failed:', error.message); }
@@ -327,7 +333,7 @@ app.post('/api/assistant/parse', requireEditor, async (req,res) => {
     const raw=await callModel([
       {role:'system',content:`Tu es le bibliothécaire culinaire de « À table ». Tu aides à transformer une recette dictée ou copiée en fiche claire, en français. Ne complète jamais une quantité, un ingrédient ou une étape par invention. Garde les détails absents vides et propose au plus trois questions de vérification. Réutilise les noms d’ingrédients connus quand c’est clairement le même ingrédient. Réponds uniquement avec un objet JSON valide, sans Markdown, de forme : {"questions":[],"recipe":{"title":"","summary":"","servings":null,"prepMinutes":null,"cookMinutes":null,"difficulty":"facile","moodTags":[],"dietaryTags":[],"seasonTags":[],"sourceUrl":"","ingredients":[{"name":"","amount":"","unit":"","category":"","optional":false,"note":""}],"steps":[]}}. Utilise les tags d’envie utiles (léger, frais, réconfortant, rapide, épicé, etc.), quelques tags de régime si explicitement indiqués, et une saison seulement si elle est évidente.`},
       {role:'user',content:`Ingrédients déjà connus dans le carnet : ${known.join(', ') || 'aucun'}\n\nTexte de la recette à structurer :\n${text}`}
-    ],req.user.accessToken);
+    ],req.user.sub);
     const parsed=safeJson(raw);
     const recipe=normalizeRecipeDraft(parsed.recipe ?? parsed);
     res.json({recipe,questions:Array.isArray(parsed.questions)?parsed.questions.map(String).slice(0,3):[]});
@@ -358,7 +364,7 @@ app.post('/api/assistant/choose', requireMember, async (req,res) => {
     ];
     let chosen=[];let reply='';
     try {
-      const raw=await callModel(prompt,req.user.accessToken);
+      const raw=await callModel(prompt,req.user.sub);
       const parsed=safeJson(raw);
       const ids=Array.isArray(parsed.ids)?parsed.ids.map(String):[];
       chosen=ids.map(id=>all.find(recipe=>recipe.id===id)).filter(Boolean).slice(0,3);
