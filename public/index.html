@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f5ef">
+  <meta name="description" content="Retrouver vos recettes et choisir quoi cuisiner.">
+  <title>À table</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <section id="signin" class="signin-wrap" hidden>
+    <div class="signin-card">
+      <div class="brand-mark large">à</div>
+      <p class="eyebrow">VOTRE PETITE MÉMOIRE CULINAIRE</p>
+      <h1>À table<span>.</span></h1>
+      <p class="muted">Toutes vos bonnes idées, au même endroit. Et moins de « on mange quoi ? ».</p>
+      <a class="button primary full" href="/auth/login">Se connecter</a>
+      <p id="signin-error" class="help-text" hidden>La connexion a échoué. Réessayez ou vérifiez l'accès dans la console.</p>
+    </div>
+  </section>
+
+  <div id="shell" hidden>
+    <header class="topbar">
+      <button class="brand" data-view="home" aria-label="Accueil À table">
+        <span class="brand-mark">à</span><span class="brand-name">À table<span>.</span></span>
+      </button>
+      <nav class="main-nav" aria-label="Navigation principale">
+        <button class="nav-link active" data-view="home">Ce soir</button>
+        <button class="nav-link" data-view="recipes">Recettes <span id="recipe-count" class="nav-count">0</span></button>
+        <button class="nav-link" data-view="pantry">Le placard</button>
+        <button id="add-nav" class="nav-link" data-view="add" hidden>Ajouter une recette <span class="plus">+</span></button>
+      </nav>
+      <div class="user-menu">
+        <span id="user-name" class="user-name"></span>
+        <a class="quiet-link export-link" href="/api/export.json">Exporter</a>
+        <a class="quiet-link" href="/auth/logout">Quitter</a>
+      </div>
+    </header>
+
+    <main id="main" class="main-content"></main>
+    <footer class="footer"><span>Un peu moins de décision. Un peu plus de bon.</span><span id="footer-count"></span></footer>
+  </div>
+  <dialog id="recipe-dialog" class="recipe-dialog"></dialog>
+</body>
+</html>

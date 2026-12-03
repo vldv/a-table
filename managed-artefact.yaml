@@ -1,0 +1,32 @@
+apiVersion: artefacts.laplace.magellan/v1alpha1
+kind: ManagedArtefact
+metadata:
+  name: a-table
+  displayName: À table
+  description: Une mémoire partagée des recettes pour trouver facilement quoi cuisiner.
+spec:
+  app:
+    port: 8080
+    health: /healthz
+  access:
+    roles:
+      - name: member
+        description: Parcourt les recettes, demande des idées et met à jour le placard.
+      - name: editor
+        description: Ajoute et supprime les recettes.
+  auth:
+    redirectPaths:
+      - /auth/callback
+    postLogoutPaths:
+      - /
+  database:
+    engine: postgres
+  agent:
+    systemPrompt: >-
+      Tu es l'assistant culinaire de À table. Aide à structurer des recettes
+      sans inventer de quantités ou d'étapes manquantes. Pour les suggestions,
+      choisis uniquement parmi les recettes fournies dans le contexte et tiens
+      compte de la demande ainsi que des ingrédients disponibles.
+    maxTokensPerRun: 12000
+    timeoutSeconds: 120
+    tools: []
